@@ -947,8 +947,8 @@ class WhatsAppWebhookProcessor:
                 if turns >= 3 and not compliance_shown:
                     setup_note = (
                         "🔒 *NDPA Protected:* Your business records are encrypted and 100% private to your phone.\n\n"
-                        "🏪 *Custom Branding:* Whenever you're ready to put your official store name and address on receipts, simply reply:\n"
-                        "👉 *My shop name is [Your Store Name]*"
+                        "🏪 *Custom Branding:* Whenever you're ready to put your store name, address, and bank details on receipts, reply:\n"
+                        "👉 *My shop name is [Name], address is [Address], bank is [Bank & Account]*"
                     )
                     b_settings["compliance_shown"] = True
                     note_res = await self.whatsapp.send_text(parsed.from_phone, setup_note)
@@ -956,7 +956,9 @@ class WhatsAppWebhookProcessor:
                 elif biz_is_default and turns < 3:
                     next_note = (
                         "🎉 *Here is your official receipt!*\n\n"
-                        "💡 *Try this next:* Ask me *'What is my profit today?'* or record another sale by voice note 🎙️"
+                        "🏪 *Brand your future receipts & invoices:* Reply anytime with your store name, address, or bank details:\n"
+                        "👉 _'My shop name is [Name], address is [Address], bank is [Bank & Account]'_\n\n"
+                        "💡 *Or ask:* _'What is my profit today?'_"
                     )
                     note_res = await self.whatsapp.send_text(parsed.from_phone, next_note)
                     await self.ledger.record_outbound_message(db, business.id, parsed.from_phone, next_note, note_res, user_id=user.id)
@@ -986,12 +988,14 @@ class WhatsAppWebhookProcessor:
             receipt_svc = ReceiptService()
             b_name = store_details.get("business_name")
             addr = store_details.get("address")
+            bank_details = store_details.get("bank_details")
 
             tmpl = await receipt_svc.set_template(
                 db,
                 business_id=business.id,
                 business_display_name=b_name,
                 address=addr,
+                payment_terms_note=bank_details,
             )
             if b_name:
                 business.name = b_name
@@ -1020,6 +1024,7 @@ class WhatsAppWebhookProcessor:
                 "✅ *Saved your store details!*\n"
                 f"• *Store Name:* {tmpl.business_display_name}\n"
                 f"• *Address:* {tmpl.address or 'Not specified'}\n"
+                f"• *Bank Details:* {tmpl.payment_terms_note or 'Not specified'}\n"
             )
 
             if latest_tx:
@@ -2050,49 +2055,39 @@ class WhatsAppWebhookProcessor:
             return None
         t = text.strip()
         t_lower = t.lower()
-        import re
 
         # If user is asking a question, asking for a report/profile/statement, or querying, NEVER treat as store setup
         if any(term in t_lower for term in ["health profile", "profile", "statement", "why", "how", "what", "is it", "was", "?", "score", "audit", "connect", "disconnect"]):
             return None
 
-        m_combo = re.search(
-            r"(?:(?:my\s+)?(?:store|business|shop)(?:\s+name)?(?:\s+is)?[:\s]+)(.+?)(?:,\s*|\n|\s+and\s+)(?:(?:my\s+)?(?:address|addr|location)(?:\s+is)?[:\s]+)(.+)",
-            t,
+        # Parse labeled store fields (business_name, address, bank_details) in any order
+        field_markers = re.compile(
+            r"(?:^|(?:,\s*|\n|\s+and\s+))"
+            r"(?:set\s+)?(?:my\s+)?"
+            r"(?P<key>(?:store|business|shop)(?:\s+name)?|address|addr|location|bank(?:\s+(?:details|account|info))?|account(?:\s+(?:details|number|no))?)"
+            r"(?:\s+(?:is|to)\s+|:\s*)",
             re.IGNORECASE,
         )
-        if m_combo:
-            return {"business_name": m_combo.group(1).strip(), "address": m_combo.group(2).strip()}
+        matches = list(field_markers.finditer(t))
+        if not matches:
+            return None
 
-        m_combo2 = re.search(
-            r"(?:(?:my\s+)?(?:address|addr|location)(?:\s+is)?[:\s]+)(.+?)(?:,\s*|\n|\s+and\s+)(?:(?:my\s+)?(?:store|business|shop)(?:\s+name)?(?:\s+is)?[:\s]+)(.+)",
-            t,
-            re.IGNORECASE,
-        )
-        if m_combo2:
-            return {"business_name": m_combo2.group(2).strip(), "address": m_combo2.group(1).strip()}
+        details: dict[str, str] = {}
+        for idx, m in enumerate(matches):
+            raw_key = m.group("key").lower()
+            val_start = m.end()
+            val_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(t)
+            val = t[val_start:val_end].strip().strip(",").strip()
+            if len(val) <= 1 or val.endswith("?"):
+                continue
+            if any(k in raw_key for k in ("store", "business", "shop")):
+                details["business_name"] = val
+            elif any(k in raw_key for k in ("address", "addr", "location")):
+                details["address"] = val
+            elif any(k in raw_key for k in ("bank", "account")):
+                details["bank_details"] = val
 
-        m_name = re.match(
-            r"^(?:set\s+)?(?:my\s+)?(?:business|store|shop)\s+name\s+is[:\s]+(.+)$",
-            t,
-            re.IGNORECASE,
-        )
-        if m_name and not any(kw in t_lower for kw in ["address", "addr", "location"]):
-            candidate = m_name.group(1).strip()
-            if len(candidate) > 1 and not candidate.endswith("?"):
-                return {"business_name": candidate}
-
-        m_addr = re.match(
-            r"^(?:set\s+)?(?:my\s+)?(?:address|addr|location)\s+is[:\s]+(.+)$",
-            t,
-            re.IGNORECASE,
-        )
-        if m_addr and not any(kw in t_lower for kw in ["business", "store", "shop"]):
-            candidate = m_addr.group(1).strip()
-            if len(candidate) > 1 and not candidate.endswith("?"):
-                return {"address": candidate}
-
-        return None
+        return details or None
 
 
 async def process_whatsapp_webhook(payload: dict) -> None:
