@@ -361,7 +361,10 @@ class WhatsAppWebhookProcessor:
 
             raw_body = (parsed.body or "").strip()
             lower_body = raw_body.lower()
-            is_media = bool(parsed.media_id or parsed.media_type)
+            is_media = bool(
+                parsed.media_id
+                or parsed.message_type in ("image", "audio", "voice", "document", "video")
+            )
             is_transaction = any(kw in lower_body for kw in (
                 "sold", "sale", "bought", "buy", "expense", "paid", "credit", "₦", "naira", "bag", "carton"
             )) and any(char.isdigit() for char in raw_body)
