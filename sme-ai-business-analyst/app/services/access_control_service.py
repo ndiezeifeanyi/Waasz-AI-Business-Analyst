@@ -164,9 +164,6 @@ class AccessControlService:
 
     async def get_max_active_users(self, db: AsyncSession) -> int:
         """Fetch current max active users setting from system_settings, fallback to settings."""
-        runtime_limit = getattr(settings, "max_active_users", 20)
-        if runtime_limit != 20:
-            return runtime_limit
         try:
             from sqlalchemy import text
             res = await db.execute(text("SELECT value FROM system_settings WHERE key = 'max_active_users' LIMIT 1"))
@@ -175,7 +172,7 @@ class AccessControlService:
                 return int(val)
         except Exception as e:
             logger.debug("Failed to read max_active_users from system_settings: %s", e)
-        return runtime_limit
+        return getattr(settings, "max_active_users", 20)
 
     async def set_max_active_users(self, db: AsyncSession, limit: int) -> int:
         """Update max active users in system_settings and runtime settings."""
@@ -195,9 +192,6 @@ class AccessControlService:
 
     async def get_access_mode(self, db: AsyncSession) -> str:
         """Fetch current access mode setting from system_settings, fallback to settings."""
-        runtime_mode = getattr(settings, "access_mode", "allowlist").lower().strip()
-        if runtime_mode != "allowlist":
-            return runtime_mode
         try:
             from sqlalchemy import text
             res = await db.execute(text("SELECT value FROM system_settings WHERE key = 'access_mode' LIMIT 1"))
@@ -206,7 +200,7 @@ class AccessControlService:
                 return str(val).lower().strip()
         except Exception as e:
             logger.debug("Failed to read access_mode from system_settings: %s", e)
-        return runtime_mode
+        return getattr(settings, "access_mode", "allowlist").lower().strip()
 
     async def set_access_mode(self, db: AsyncSession, mode: str) -> str:
         """Update access mode in system_settings and runtime settings."""
