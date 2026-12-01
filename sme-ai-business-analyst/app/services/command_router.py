@@ -43,6 +43,55 @@ class CommandRouter:
         self.whatsapp = whatsapp or WhatsAppClient()
         self.ledger = ledger or LedgerService()
 
+    MULTI_WORD_MAP = {
+        "credit score": "score",
+        "health profile": "profile",
+        "business profile": "profile",
+        "who owes me": "debtors",
+        "today report": "report",
+        "daily report": "report",
+        "low stock": "lowstock",
+        "quick actions": "menu",
+        "reminders on": "reminderson",
+        "reminders off": "remindersoff",
+    }
+
+    KNOWN_SINGLE_COMMANDS = {
+        "menu", "help", "commands", "shortcuts",
+        "receipt", "rcpt",
+        "invoice", "inv",
+        "iou",
+        "status",
+        "pause", "resume",
+        "reminders",
+        "debtors", "debts", "whoowesme",
+        "statement", "stmt", "downloadstatement", "accountstatement",
+        "profile", "healthprofile", "businessprofile",
+        "score", "creditscore", "streak",
+        "sales", "revenue", "profit",
+        "expenses", "costs",
+        "stock", "inventory",
+        "lowstock", "reorder",
+        "chart", "graph", "dashboard",
+        "drive", "connectdrive", "backup", "disconnectdrive", "unlinkdrive",
+        "report", "daily", "todayreport",
+        "void", "cancel", "delete", "deletelast", "undolast", "undo",
+        "staff", "team", "members", "addstaff", "invitestaff", "newstaff", "removestaff",
+    }
+
+    @classmethod
+    def is_command(cls, text: str | None, interactive_id: str | None = None) -> bool:
+        """Return True if the input matches a slash command, known shortcut, or menu/statement ID."""
+        raw_cmd = (interactive_id or text or "").strip().lower()
+        if not raw_cmd:
+            return False
+        if raw_cmd.startswith(("cmd_", "stmt_", "/")):
+            return True
+        if raw_cmd in cls.MULTI_WORD_MAP:
+            return True
+        first_word = raw_cmd.split(maxsplit=1)[0]
+        return first_word in cls.KNOWN_SINGLE_COMMANDS
+
     async def handle_command(
         self,
         db: AsyncSession,
@@ -62,56 +111,19 @@ class CommandRouter:
         cmd_name = ""
         cmd_args = ""
 
-        # Multi-word triggers that should be unified
-        MULTI_WORD_MAP = {
-            "credit score": "score",
-            "health profile": "profile",
-            "business profile": "profile",
-            "who owes me": "debtors",
-            "today report": "report",
-            "daily report": "report",
-            "low stock": "lowstock",
-            "quick actions": "menu",
-            "reminders on": "reminderson",
-            "reminders off": "remindersoff",
-        }
-
-        KNOWN_SINGLE_COMMANDS = {
-            "menu", "help", "commands", "shortcuts",
-            "receipt", "rcpt",
-            "invoice", "inv",
-            "iou",
-            "status",
-            "pause", "resume",
-            "reminders",
-            "debtors", "debts", "whoowesme",
-            "statement", "stmt", "downloadstatement", "accountstatement",
-            "profile", "healthprofile", "businessprofile",
-            "score", "creditscore", "streak",
-            "sales", "revenue", "profit",
-            "expenses", "costs",
-            "stock", "inventory",
-            "lowstock", "reorder",
-            "chart", "graph", "dashboard",
-            "drive", "connectdrive", "backup", "disconnectdrive", "unlinkdrive",
-            "report", "daily", "todayreport",
-            "void", "cancel", "delete", "deletelast", "undolast", "undo",
-            "staff", "team", "members", "addstaff", "invitestaff", "newstaff", "removestaff",
-        }
-
         if raw_cmd.startswith("cmd_") or raw_cmd.startswith("stmt_"):
             cmd_name = raw_cmd
         elif raw_cmd.startswith("/"):
             parts = raw_cmd[1:].split(maxsplit=1)
             cmd_name = parts[0].lower() if parts else ""
             cmd_args = parts[1].strip() if len(parts) > 1 else ""
-        elif raw_cmd in MULTI_WORD_MAP:
-            cmd_name = MULTI_WORD_MAP[raw_cmd]
+        elif raw_cmd in self.MULTI_WORD_MAP:
+            cmd_name = self.MULTI_WORD_MAP[raw_cmd]
             cmd_args = ""
         else:
             parts = raw_cmd.split(maxsplit=1)
             first_word = parts[0].lower() if parts else ""
-            if first_word in KNOWN_SINGLE_COMMANDS:
+            if first_word in self.KNOWN_SINGLE_COMMANDS:
                 cmd_name = first_word
                 cmd_args = parts[1].strip() if len(parts) > 1 else ""
 

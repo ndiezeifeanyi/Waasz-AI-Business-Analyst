@@ -1814,6 +1814,10 @@ class WhatsAppWebhookProcessor:
         if not raw_text:
             return None
 
+        # Never trap slash commands, menu triggers, or interactive list/button replies in onboarding
+        if CommandRouter.is_command(raw_text, parsed.interactive_reply_id):
+            return None
+
         settings_dict = business.settings or {}
         stage = settings_dict.get("onboarding_stage")
 
@@ -1865,7 +1869,7 @@ class WhatsAppWebhookProcessor:
                 "kedu", "keduna", "ndewo", "bawo", "ekaro", "ekasan", "ekale", "sannu", "ina kwana", "ina wuni",
                 "good morning", "good afternoon", "good evening", "good day", "morning", "afternoon", "evening",
                 "gm", "ga", "ge", "boss", "chief", "bro", "bros", "broski", "yes", "yeah", "ok", "okay", "alright",
-                "ready", "done", "help", "menu", "info", "thanks", "thank you",
+                "ready", "done", "thanks", "thank you",
             }
             clean_word = re.sub(r"[^\w\s]", "", lower_text).strip()
             is_greeting = (
