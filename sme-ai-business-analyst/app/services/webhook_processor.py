@@ -28,7 +28,7 @@ from app.services.confirmation_service import (
 )
 from app.schemas.actor import ActorContext
 from app.utils.currency import parse_money_amount, format_naira
-from app.utils.idempotency import idempotency_key, is_duplicate_message
+from app.utils.idempotency import is_duplicate_message
 from app.utils.phone import normalize_phone
 from app.services.access_control_service import AccessControlService
 from app.services.goal_service import GoalService
@@ -337,12 +337,24 @@ class WhatsAppWebhookProcessor:
                     await self.whatsapp.send_text(parsed.from_phone, decision.reply_text)
                 return
 
+        business = None
+        user = None
+        inbound = None
+        actor = None
+
         if not existing_user and not team_member:
             init_res = await self.ledger.get_or_create_business_and_user(db, parsed.from_phone)
             if isinstance(init_res, tuple) and len(init_res) == 4:
-                business, user, _, _ = init_res
+                business, user, _, actor = init_res
             else:
                 business, user = init_res
+                actor = ActorContext(
+                    business_id=getattr(business, "id", None),
+                    member_id=None,
+                    role=getattr(user, "role", "owner") or "owner",
+                    wa_id=getattr(user, "phone_number", parsed.from_phone),
+                    display_name=getattr(user, "display_name", None),
+                )
             inbound = await self.ledger.record_inbound_message(db, parsed, business, user, event)
             inbound.status = "processed"
 
@@ -416,50 +428,49 @@ class WhatsAppWebhookProcessor:
             # If user sent a transaction or media right away, do NOT return early!
             # Let it fall through so the sale/expense/receipt is processed immediately!
 
-        biz_user_res = None
-        get_mem_fn = getattr(self.ledger, "get_or_create_business_and_member", None)
-        if callable(get_mem_fn):
-            try:
-                candidate = get_mem_fn(db, parsed.from_phone)
-                if hasattr(candidate, "__await__"):
-                    candidate = await candidate
-                if isinstance(candidate, tuple) and len(candidate) in (2, 4):
-                    biz_user_res = candidate
-            except Exception:
-                biz_user_res = None
+        if business is None or user is None:
+            biz_user_res = None
+            get_mem_fn = getattr(self.ledger, "get_or_create_business_and_member", None)
+            if callable(get_mem_fn):
+                try:
+                    candidate = get_mem_fn(db, parsed.from_phone)
+                    if hasattr(candidate, "__await__"):
+                        candidate = await candidate
+                    if isinstance(candidate, tuple) and len(candidate) in (2, 4):
+                        biz_user_res = candidate
+                except Exception:
+                    biz_user_res = None
 
-        if biz_user_res is None:
-            biz_user_res = await self.ledger.get_or_create_business_and_user(db, parsed.from_phone)
+            if biz_user_res is None:
+                biz_user_res = await self.ledger.get_or_create_business_and_user(db, parsed.from_phone)
 
-        if isinstance(biz_user_res, tuple) and len(biz_user_res) == 4:
-            business, user, member, actor = biz_user_res
-        elif isinstance(biz_user_res, tuple) and len(biz_user_res) >= 2:
-            business, user = biz_user_res[0], biz_user_res[1]
-            member = None
-            actor = ActorContext(
-                business_id=getattr(business, "id", None),
-                member_id=None,
-                role=getattr(user, "role", "owner") or "owner",
-                wa_id=getattr(user, "phone_number", parsed.from_phone),
-                display_name=getattr(user, "display_name", None),
-            )
-        else:
-            business = getattr(biz_user_res, "business", biz_user_res)
-            user = getattr(biz_user_res, "user", biz_user_res)
-            member = None
-            actor = ActorContext(
-                business_id=getattr(business, "id", None),
-                member_id=None,
-                role="owner",
-                wa_id=parsed.from_phone,
-                display_name="Friend",
-            )
-        inbound = await self.ledger.record_inbound_message(db, parsed, business, user, event)
+            if isinstance(biz_user_res, tuple) and len(biz_user_res) == 4:
+                business, user, _, actor = biz_user_res
+            elif isinstance(biz_user_res, tuple) and len(biz_user_res) >= 2:
+                business, user = biz_user_res[0], biz_user_res[1]
+                actor = ActorContext(
+                    business_id=getattr(business, "id", None),
+                    member_id=None,
+                    role=getattr(user, "role", "owner") or "owner",
+                    wa_id=getattr(user, "phone_number", parsed.from_phone),
+                    display_name=getattr(user, "display_name", None),
+                )
+            else:
+                business = getattr(biz_user_res, "business", biz_user_res)
+                user = getattr(biz_user_res, "user", biz_user_res)
+                actor = ActorContext(
+                    business_id=getattr(business, "id", None),
+                    member_id=None,
+                    role="owner",
+                    wa_id=parsed.from_phone,
+                    display_name="Friend",
+                )
+            inbound = await self.ledger.record_inbound_message(db, parsed, business, user, event)
 
-        # Idempotency check: if this inbound message was already fully processed, silently no-op
-        if is_duplicate_message(inbound):
-            logger.info("Idempotency: message %s already processed. Silently skipping duplicate delivery.", parsed.message_id)
-            return
+            # Idempotency check: if this inbound message was already fully processed, silently no-op
+            if is_duplicate_message(inbound):
+                logger.info("Idempotency: message %s already processed. Silently skipping duplicate delivery.", parsed.message_id)
+                return
 
         # Deterministic Alarm Button / Reply handling (NOT routed through LLM agent)
         alarm_reply = await self._try_handle_alarm_button(db, parsed, business, user)
@@ -550,8 +561,6 @@ class WhatsAppWebhookProcessor:
 
         if pending_consents and not pending and parsed.body:
             body_clean = parsed.body.strip().lower()
-            interactive_id = (parsed.interactive_reply_id or "").strip().lower()
-            effective_choice = interactive_id or body_clean
 
             # Match pending consent by customer name in merchant's reply
             matched_debt_id = None
@@ -691,16 +700,6 @@ class WhatsAppWebhookProcessor:
                 confirmed_tx = tx_res.scalar_one_or_none()
 
                 if confirmed_tx and confirmed_tx.transaction_type == "sale" and pending.status == "confirmed":
-                    from app.services.receipt_service import ReceiptService
-                    receipt_svc = ReceiptService()
-                    tmpl = await receipt_svc.get_template(db, business.id)
-                    has_custom_name = bool(
-                        (tmpl and tmpl.business_display_name and not tmpl.business_display_name.startswith("WhatsApp Business "))
-                        or (business.name and not business.is_provisional and not business.name.startswith("WhatsApp Business ") and business.name != "Business")
-                    )
-                    has_address = bool(tmpl and tmpl.address and tmpl.address.strip())
-                    is_profile_incomplete = not (has_custom_name and has_address)
-
                     b_settings = dict(business.settings or {})
                     turns = b_settings.get("user_interaction_count", 1)
                     compliance_shown = b_settings.get("compliance_shown", False)
@@ -745,9 +744,9 @@ class WhatsAppWebhookProcessor:
                             f"{alert_part}"
                         )
                         try:
-                            await self.whatsapp.send_text(business.phone_number, owner_stock_msg)
+                            stock_res = await self.whatsapp.send_text(business.phone_number, owner_stock_msg)
                             await self.ledger.record_outbound_message(
-                                db, business.id, business.phone_number, owner_stock_msg, {"status": "sent"}
+                                db, business.id, business.phone_number, owner_stock_msg, stock_res
                             )
                         except Exception as exc:
                             logger.warning("Could not dispatch low stock alert to owner: %s", exc)
@@ -764,9 +763,9 @@ class WhatsAppWebhookProcessor:
                                 f"Configured threshold: ₦{Decimal(str(threshold)):,.2f}"
                             )
                             try:
-                                await self.whatsapp.send_text(business.phone_number, owner_exp_msg)
+                                exp_res = await self.whatsapp.send_text(business.phone_number, owner_exp_msg)
                                 await self.ledger.record_outbound_message(
-                                    db, business.id, business.phone_number, owner_exp_msg, {"status": "sent"}
+                                    db, business.id, business.phone_number, owner_exp_msg, exp_res
                                 )
                             except Exception as exc:
                                 logger.warning("Could not dispatch high expense alert to owner: %s", exc)
@@ -1788,7 +1787,7 @@ class WhatsAppWebhookProcessor:
             await self.whatsapp.send_text(norm_founder, alert_text)
             logger.info("Dispatched one-time new user alert to founder for +%s", norm_phone)
         except Exception as exc:
-            logger.debug("Non-fatal: could not dispatch new user founder alert: %s", exc)
+            logger.warning("Non-fatal: could not dispatch new user founder alert: %s", exc)
 
     def _build_onboarding_intro_message(self, invite_verified: bool = False, referral_msg: str = "") -> str:
         header = "🎉 Welcome to Waasz! Your account is ready.\n\n" if invite_verified else "👋 Welcome to Waasz!\n\n"
@@ -1938,7 +1937,6 @@ class WhatsAppWebhookProcessor:
                 has_biz_suffix = bool(re.search(business_suffix_pattern, lower_text))
                 
                 words = [w.strip() for w in raw_text.split() if w.strip()]
-                alpha_words = [w for w in words if any(c.isalpha() for c in w)]
 
                 # Only accept implicit name without prefix if it has an unambiguous business entity suffix
                 # (e.g. 'Emeka Supermarket', 'Adaora Boutique', 'Apex Ventures') AND the stage is explicitly awaiting_business_name
@@ -2013,6 +2011,16 @@ class WhatsAppWebhookProcessor:
                 ))
             )
             if is_query:
+                return None
+
+            is_bank_info = any(
+                kw in lower_text
+                for kw in ("bank", "account", "acct", "transfer", "gtb", "zenith", "access", "uba", "opay", "kuda", "palmpay")
+            )
+            is_short_chat = len(raw_text) < 6 or lower_text in {
+                "hi", "hello", "hey", "ok", "okay", "yes", "yeah", "cool", "great", "nice", "thanks", "thank you", "alright", "done",
+            }
+            if not is_bank_info and is_short_chat:
                 return None
 
             new_settings = dict(settings_dict)
